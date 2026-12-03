@@ -5,95 +5,98 @@ by Basil Shubin (@bashu)
 
 Copyright see: https://github.com/bashu/no-as-a-service-launchbar/blob/main/LICENSE
 
-API: https://naas.isalman.dev/no
+Reasons: https://github.com/hotheadhacker/no-as-a-service
 */
 
-var ENDPOINTS = [
-  'https://naas.isalman.dev/no'                 // upstream
-];
-var CACHE_LIMIT = 20;
-var TIMEOUT_SEC = 3;
+var REASONS_PATH = Action.path + "/Contents/Resources/reasons.json";
 
-function loadCache() {
-  var c = Action.preferences.cache;
-  return Array.isArray(c) ? c : [];
-}
+// Returns unique, non-empty reasons from the bundled catalog, or null if it can't be read.
+function loadReasons() {
+  var catalog;
 
-function saveCache(list) {
-  Action.preferences.cache = list.slice(0, CACHE_LIMIT);
-}
-
-// Newest first, no duplicates, max CACHE_LIMIT
-function remember(reason) {
-  var cache = loadCache().filter(function (r) { return r !== reason; });
-  cache.unshift(reason);
-  saveCache(cache);
-  return loadCache();
-}
-
-function fetchReason() {
-  for (var i = 0; i < ENDPOINTS.length; i++) {
-    try {
-      var res = HTTP.getJSON(ENDPOINTS[i], { timeout: TIMEOUT_SEC });
-      if (res && res.data && typeof res.data.reason === 'string' && res.data.reason.trim()) {
-        return res.data.reason.trim();
-      }
-      if (res && res.error) LaunchBar.log('NaaS ' + ENDPOINTS[i] + ': ' + res.error);
-    } catch (e) {
-      LaunchBar.log('NaaS ' + ENDPOINTS[i] + ' exception: ' + e);
-    }
+  try {
+    catalog = File.readJSON(REASONS_PATH);
+  } catch (error) {
+    LaunchBar.log("Can't read " + REASONS_PATH + ": " + error);
+    return null;
   }
-  return null;
+
+  if (!Array.isArray(catalog)) {
+    LaunchBar.log("Unexpected format in " + REASONS_PATH + ": a list of strings is expected");
+    return null;
+  }
+
+  var seen = {};
+
+  return catalog.filter(function (reason) {
+    if (typeof reason !== "string" || !reason.trim() || seen.hasOwnProperty(reason)) {
+      return false;
+    }
+
+    seen[reason] = true;
+    return true;
+  });
 }
 
-function toItem(reason, subtitle) {
+function pickRandomReason(reasons) {
+  return reasons[Math.floor(Math.random() * reasons.length)];
+}
+
+function createReasonItem(reason) {
   return {
     title: reason,
-    subtitle: subtitle,
-    icon: 'no-sign',
-    action: 'copyExcuse',
+    subtitle: "Enter to copy",
+    icon: "no-sign",
+    action: "copyReason",
     actionArgument: reason,
     actionRunsInBackground: true,
     actionReturnsItems: false
   };
 }
 
+function createUnavailableItem() {
+  return {
+    title: "Reasons are unavailable",
+    subtitle: "The bundled catalog can't be read, reinstall the action"
+  };
+}
+
 function run() {
-  var fetched = fetchReason();
-  var seenBefore = fetched && loadCache().indexOf(fetched) !== -1;
-  var cache = fetched ? remember(fetched) : loadCache();
+  var reasons = loadReasons();
 
-  if (!cache.length) {
-    return [{ title: 'API unavailable and cache is empty', subtitle: 'Try again when online (nothing to copy)' }];
+  if (!reasons || !reasons.length) {
+    return [createUnavailableItem()];
   }
 
-  return cache.map(function (r, i) {
-    if (fetched && i === 0) return toItem(r, (seenBefore ? 'Latest, seen before' : 'New excuse') + ' · Enter to copy');
-    return toItem(r, (fetched ? 'Cached' : 'Offline, from cache') + ' · Enter to copy');
-  });
+  return [createReasonItem(pickRandomReason(reasons))];
 }
 
-// Called on every keystroke (LBLiveFeedbackEnabled); never hits the API.
+// Called on every keystroke (LBLiveFeedbackEnabled); searches the whole catalog.
 function runWithString(query) {
-  var cache = loadCache();
-  var q = (query || '').toLowerCase().trim();
+  var reasons = loadReasons();
 
-  if (!q) {
-    if (!cache.length) return [{ title: 'No cached excuses yet', subtitle: 'Open without text to fetch one' }];
-    return cache.map(function (r) { return toItem(r, 'Cached · Enter to copy'); });
+  if (!reasons || !reasons.length) {
+    return [createUnavailableItem()];
   }
 
-  var hits = cache.filter(function (r) { return r.toLowerCase().indexOf(q) !== -1; });
-  if (!hits.length) {
-    return [{
-      title: 'No cached excuse matches "' + query + '"',
-      subtitle: 'Search covers cached excuses only · open without text to fetch a new one'
-    }];
+  var needle = (query || "").toLowerCase().trim();
+
+  if (!needle) {
+    return [createReasonItem(pickRandomReason(reasons))];
   }
-  return hits.map(function (r) { return toItem(r, 'Cached · Enter to copy'); });
+
+  var matches = reasons.filter(function (reason) {
+    return reason.toLowerCase().indexOf(needle) !== -1;
+  });
+
+  if (!matches.length) {
+    return [{ title: "No reason matches \"" + query + "\"", subtitle: "Try other words" }];
+  }
+
+  return matches.map(createReasonItem);
 }
 
-function copyExcuse(reason) {
+function copyReason(reason) {
   LaunchBar.setClipboardString(reason);
   LaunchBar.hide();
 }
